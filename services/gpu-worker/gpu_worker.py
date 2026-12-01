@@ -251,6 +251,27 @@ def foreign_procs(csv: str, min_mb: float) -> list[dict]:
     return out
 
 
+def vram_claim(p: dict, now: float) -> dict:
+    """The implicit claim for a foreign process holding VRAM (from foreign_procs)."""
+    return {
+        "id": f"pid-{p['pid']}",
+        "for": f"{p['name']} holding {p['mb']:.0f} MiB, no claim file",
+        "kind": "vram",
+        "pid": p["pid"],
+        "name": p["name"],
+        "mb": round(p["mb"]),
+        "at": now,
+    }
+
+
+def claim_report(hold: dict | None) -> dict | None:
+    """What a sync tells the broker about the claim holding this GPU (shown on its /status), or None."""
+    if not hold:
+        return None
+    keys = ("id", "for", "kind", "pid", "until", "at", "name", "mb")
+    return {k: hold.get(k) for k in keys if hold.get(k) is not None} | {"kind": hold.get("kind") or "file"}
+
+
 def remaining(beat: dict, now: float) -> float | None:
     """A running job's estimated seconds left: its own status file's remaining_s, else payload est_s minus elapsed."""
     if beat.get("status_file"):
@@ -681,10 +702,7 @@ class Worker:
             if not claims and not jobs_running:  # a process holding VRAM without a claim file counts as one
                 held = self.gpu_procs()
                 if held:
-                    p = held[0]
-                    claims = [
-                        {"id": f"pid-{p['pid']}", "for": f"{p['name']} holding {p['mb']:.0f} MiB, no claim file", "at": now}
-                    ]
+                    claims = [vram_claim(held[0], now)]
             if claims and not self.hold:
                 self.hold = claims[0]
                 log(f"held by claim {self.hold['id']} ({self.hold.get('for') or '?'}): giving the GPU up")
@@ -755,7 +773,8 @@ class Worker:
             if not results and not send_held:
                 continue
             try:
-                code, r = self.call_broker("sync", {"results": results, "held": held if send_held else []}, timeout=30)
+                body = {"results": results, "held": held if send_held else [], "claim": claim_report(self.hold)}
+                code, r = self.call_broker("sync", body, timeout=30)
                 if code != 200 or r is None:
                     raise OSError(f"sync: HTTP {code}")
                 acks = r.get("acks") or {}
@@ -814,9 +833,7 @@ if __name__ == "__main__":
     if CLAIMS_DIR:  # a claim already in place holds the GPU from the first moment, before any claim call
         held = live_claims(os.path.join(CLAIMS_DIR, GPU), time.time())
         if not held:
-            held = [
-                {"id": f"pid-{p['pid']}", "for": f"{p['name']} holding {p['mb']:.0f} MiB, no claim file"} for p in w.gpu_procs()
-            ]
+            held = [vram_claim(p, time.time()) for p in w.gpu_procs()]
         w.hold = held[0] if held else None
         if w.hold:
             log(f"held by claim {w.hold['id']} ({w.hold.get('for') or '?'}) at start")

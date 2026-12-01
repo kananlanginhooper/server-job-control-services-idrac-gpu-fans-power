@@ -282,6 +282,7 @@ class Broker:
         self.changed = threading.Condition()
         self.lock = threading.Lock()  # one writer at a time: the tick and report handlers
         self.item_s: dict[tuple, float] = {}  # (gpu, model, ctx) -> recent seconds per item (load excluded), for batch sizing
+        self.claims: dict[str, tuple] = {}  # gpu -> (the claim its worker last reported or None, when), for /status
         self.conn().execute(SCHEMA)
         self.conn().execute(workq.SCHEMA)
         for h in self.hosts:
@@ -590,6 +591,8 @@ class Broker:
         t0 = time.time()
         with self.lock:  # a syncing GPU is alive: its expired leases don't use up attempts
             self.conn().execute("update work.gpus set last_seen = now() where gpu = %s", (gpu,))
+        if "claim" in body:  # workers from 2026-12-01 on report the claim holding their GPU
+            self.claims[gpu] = (body["claim"], t0)
         acks = {}
         for r in body.get("results") or []:
             verb = "done" if "result" in r else "failed" if "error" in r else "release"
@@ -861,7 +864,29 @@ def status(b: Broker) -> dict:
         "work": b.rows("select * from work.depth order by queue, model, priority desc, state"),
         "gpus": b.rows("select gpu, host, model, ctx, model_since, last_seen from work.gpus order by gpu"),
         "model_loads": b.rows("select * from work.model_loads order by gpu, model"),
+        "studies": b.rows(OPEN_STUDIES),  # whose work is waiting: open items by queue, study and dashboard
+        "claims": live_claims(b.claims, time.time()),  # GPUs held for use outside the queue (gpuq claims, VRAM holders)
     }
+
+
+OPEN_STUDIES = """
+select queue, study, dashboard,
+       count(*) filter (where state = 'ready') ready,
+       count(*) filter (where state = 'claimed') running,
+       count(*) filter (where state = 'paused') paused,
+       min(created_at) filter (where state = 'ready') oldest_ready,
+       max(priority) top_priority,
+       array_agg(distinct model) models
+from work.items where state in ('ready', 'claimed', 'paused')
+group by queue, study, dashboard order by queue, top_priority desc, study"""
+CLAIM_FRESH_S = 60  # a worker syncs at least every 10 s; older reports mean it stopped
+
+
+def live_claims(claims: dict, now: float) -> list[dict]:
+    """The claims workers reported on recent syncs, one row per held GPU: {gpu, id, for, kind, pid, until, at, ...}."""
+    return [
+        dict(c, gpu=gpu, reported=int(t)) for gpu, (c, t) in sorted(claims.items()) if c and now - t < CLAIM_FRESH_S
+    ]
 
 
 if __name__ == "__main__":

@@ -86,3 +86,13 @@ def test_gpuq_hold_writes_a_claim_and_status_reads_it(tmp_path, monkeypatch, cap
     assert [c["id"] for c in gw.live_claims(str(tmp_path / "g0"), time.time())] == ["c1"]
     assert gq.main(["release", "--gpu", "g0", "--id", "c1"]) == 0
     assert gw.live_claims(str(tmp_path / "g0"), time.time()) == []
+
+
+def test_the_claim_report_names_file_claims_and_vram_holders():
+    now = time.time()
+    assert gw.claim_report(None) is None
+    vram = gw.claim_report(gw.vram_claim({"pid": 7, "name": "python", "mb": 20552.4}, now))
+    assert vram == {"id": "pid-7", "for": "python holding 20552 MiB, no claim file", "kind": "vram", "pid": 7, "at": now,
+                    "name": "python", "mb": 20552}
+    file_claim = gw.claim_report({"id": "c1", "for": "server", "pid": 9, "until": None, "at": now, "extra": "x"})
+    assert file_claim == {"id": "c1", "for": "server", "pid": 9, "at": now, "kind": "file"}

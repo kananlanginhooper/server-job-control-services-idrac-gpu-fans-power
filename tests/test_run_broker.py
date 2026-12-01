@@ -144,3 +144,17 @@ def test_work_with_little_time_left_finishes_instead_of_giving_way():
     assert rb.finishing({}) is True  # an Ollama call: no estimate, always finishes
     assert rb.finishing({"remaining_s": rb.YIELD_FINISH_S}) is True
     assert rb.finishing({"remaining_s": rb.YIELD_FINISH_S + 1}) is False
+
+
+def test_status_lists_only_claims_reported_on_recent_syncs():
+    """2026-12-01: /status shows GPUs held outside the queue, from the claim each worker sends on its sync."""
+    now = 1_000_000.0
+    claims = {
+        "tug-gpu0": ({"id": "headshot", "for": "LoRA training", "kind": "file", "pid": 42}, now - 5),
+        "hostb-gpu0": ({"id": "pid-77", "for": "llama-server holding 8268 MiB, no claim file", "kind": "vram"}, now - 3),
+        "laptop-gpu0": (None, now - 2),  # free
+        "old-gpu0": ({"id": "x", "kind": "file"}, now - 600),  # its worker stopped syncing
+    }
+    rows = rb.live_claims(claims, now)
+    assert [(r["gpu"], r["id"]) for r in rows] == [("hostb-gpu0", "pid-77"), ("tug-gpu0", "headshot")]
+    assert rows[1]["reported"] == int(now - 5) and rows[1]["for"] == "LoRA training"

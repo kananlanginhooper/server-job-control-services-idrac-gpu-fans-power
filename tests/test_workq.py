@@ -145,6 +145,14 @@ def test_local_queue_takes_levels_changed_after_the_claim():
     assert gw.queue_order({"queue": "backup", "priority": 99}) > gw.queue_order({"queue": "priority", "priority": 0})
 
 
+def test_held_items_outranked_by_a_new_claim_go_back():
+    held = [{"queue": "priority", "id": 1, "priority": 30}, {"queue": "priority", "id": 2, "priority": 33}]
+    new = [{"queue": "priority", "id": 3, "priority": 33}]
+    assert [it["id"] for it in gw.outranked(held, new)] == [1]
+    assert gw.outranked(held, []) == []
+    assert gw.outranked(held, [{"queue": "backup", "id": 4, "priority": 99}]) == []
+
+
 def test_busy_gpu_still_takes_higher_level_work_for_another_model():
     busy = [{"queue": "priority", "model": SMALL, "ctx": 8192, "priority": 15, "dashboard": None, "id": 1}]
     cands = wq.rank([dict(c(10, BIG, priority=26)), dict(c(11, SMALL, priority=15)), dict(c(12, BIG, priority=10))], {})

@@ -85,6 +85,13 @@ def queue_order(it: dict) -> tuple:
     return RANK.get(it["queue"], 9), -(it.get("priority") or 0)
 
 
+def outranked(queue: list[dict], new: list[dict]) -> list[dict]:
+    """Held items a new claim outranks: they go back to the broker. Kept, they sit behind a stream of better work with
+    their leases renewed and fill this GPU's slots (2026-12-06: 16 of Tug's 20 held 4 h behind level-33 judge items)."""
+    best = min((queue_order(it) for it in new), default=None)
+    return [it for it in queue if best is not None and queue_order(it) > best]
+
+
 def relevel(queue: list[dict], levels: dict) -> int:
     """Take the levels the broker holds now (a submitter may change one after the claim; 2026-11-05: four items raised
     to the top level sat 47 min behind the stream at their old level). Returns how many changed."""
@@ -497,6 +504,12 @@ class Worker:
                     log(f"handed back {len(r.get('items') or [])} item(s) claimed as claim {self.hold['id']} arrived")
                 elif code == 200 and r:
                     with self.qlock:
+                        back = outranked(self.queue, r.get("items") or [])
+                        if back:
+                            self.queue = [it for it in self.queue if it not in back]
+                            self.outbox += [{"queue": it["queue"], "id": it["id"], "release": True} for it in back]
+                            self.synced.set()
+                            log(f"handed back {len(back)} held item(s) outranked by the new claim")
                         for it in r.get("items") or []:
                             self.queue.append(it)
                         self.queue.sort(key=queue_order)
